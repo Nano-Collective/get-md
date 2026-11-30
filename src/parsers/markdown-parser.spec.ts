@@ -392,6 +392,15 @@ test("MarkdownParser: handles simple tables without thead", async (t) => {
   t.true(result.markdown.includes("| A | B |"));
 });
 
+test("MarkdownParser: keeps row header cells in body rows", async (t) => {
+  const parser = new MarkdownParser();
+  const result = await parser.convert(
+    "<table><tr><th>Item</th><th>Price</th></tr><tr><th>Basic</th><td>$5</td></tr></table>",
+  );
+
+  t.true(result.markdown.includes("| Basic | $5 |"));
+});
+
 test("MarkdownParser: removes tables when includeTables is false", async (t) => {
   const parser = new MarkdownParser();
   const result = await parser.convert(HTML_WITH_TABLE, {
