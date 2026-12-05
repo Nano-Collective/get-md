@@ -1052,7 +1052,7 @@ export class MarkdownParser {
       const row: string[] = [];
       // A body row can start with a <th> row header (pricing, spec tables)
       $(tr)
-        .find("th, td")
+        .children("th, td")
         .each((_, cell) => {
           row.push($(cell).text().trim().replace(/\n/g, " "));
         });
