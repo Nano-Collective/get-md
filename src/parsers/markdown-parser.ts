@@ -1050,10 +1050,11 @@ export class MarkdownParser {
       $("thead").length > 0 ? "tbody tr" : "tr:not(:first-child)";
     $(rowSelector).each((_, tr) => {
       const row: string[] = [];
+      // A body row can start with a <th> row header (pricing, spec tables)
       $(tr)
-        .find("td")
-        .each((_, td) => {
-          row.push($(td).text().trim().replace(/\n/g, " "));
+        .children("th, td")
+        .each((_, cell) => {
+          row.push($(cell).text().trim().replace(/\n/g, " "));
         });
       if (row.length > 0) {
         // Ensure row has same number of columns as headers
