@@ -1,6 +1,5 @@
 // src/parsers/markdown-parser.ts
 
-import * as cheerio from "cheerio/slim";
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
 import { LLMConverter } from "../converters/llm-converter.js";
@@ -22,6 +21,7 @@ import type {
   TurndownNode,
   TurndownRule,
 } from "../types.js";
+import { parseHtml } from "../utils/html-dom.js";
 import { estimateTokens } from "../utils/tokens.js";
 
 // Known language identifiers for code block detection validation.
@@ -760,9 +760,13 @@ export class MarkdownParser {
     const processingTime = Date.now() - startTime;
 
     // Calculate statistics
-    const $ = cheerio.load(contentHtml);
-    const imageCount = opts.includeImages ? $("img").length : 0;
-    const linkCount = opts.includeLinks ? $("a").length : 0;
+    const { document } = parseHtml(contentHtml);
+    const imageCount = opts.includeImages
+      ? document.querySelectorAll("img").length
+      : 0;
+    const linkCount = opts.includeLinks
+      ? document.querySelectorAll("a").length
+      : 0;
 
     return {
       markdown,
@@ -842,7 +846,7 @@ export class MarkdownParser {
   }
 
   private normalizeCodeBlocks(html: string): string {
-    const $ = cheerio.load(html);
+    const { document, serialize } = parseHtml(html);
 
     // Step 1: Handle sites that store clean code in data attributes
     // (e.g., GitHub, GitLab, and other code hosting platforms)
@@ -855,80 +859,83 @@ export class MarkdownParser {
     ];
 
     codeDataAttributes.forEach((attrName) => {
-      $(`div[${attrName}], figure[${attrName}]`).each((_, el) => {
-        const $container = $(el);
-        const pre = $container.find("pre").first();
+      for (const container of document.querySelectorAll(
+        `div[${attrName}], figure[${attrName}]`,
+      )) {
+        const pre = container.querySelector("pre");
+        if (!pre) continue;
 
-        if (pre.length > 0) {
-          // Get the clean code content from the data attribute
-          const cleanCode = $container.attr(attrName);
+        // Get the clean code content from the data attribute
+        const cleanCode = container.getAttribute(attrName);
 
-          if (cleanCode) {
-            // Create a code element and set its text content (this will auto-escape)
-            const $code = $("<code></code>");
-            $code.text(cleanCode);
+        if (cleanCode) {
+          // Create a code element and set its text content (this will auto-escape)
+          const code = document.createElement("code");
+          code.textContent = cleanCode;
 
-            // Replace the pre content with standard <pre><code> structure
-            pre.empty().append($code);
-          }
+          // Replace the pre content with standard <pre><code> structure
+          pre.innerHTML = "";
+          pre.appendChild(code);
         }
-      });
+      }
     });
 
     // Step 2: Handle bare <pre> tags without <code> children
     // This catches code blocks from sites that don't use the <pre><code> pattern
-    $("pre").each((_, el) => {
-      const $pre = $(el);
-
+    for (const pre of document.querySelectorAll("pre")) {
       // Skip if it already has a code child (already in correct format)
-      if ($pre.find("code").length > 0) {
-        return;
+      if (pre.querySelector("code") !== null) {
+        continue;
       }
 
       // Get the text content
-      const codeContent = $pre.text();
+      const codeContent = pre.textContent ?? "";
 
       // Skip if empty
       if (!codeContent.trim()) {
-        return;
+        continue;
       }
 
       // Wrap content in a code element
-      const $code = $("<code></code>");
-      $code.text(codeContent);
+      const code = document.createElement("code");
+      code.textContent = codeContent;
 
       // Replace the pre content with the code element
-      $pre.empty().append($code);
-    });
+      pre.innerHTML = "";
+      pre.appendChild(code);
+    }
 
-    return $.html();
+    return serialize();
   }
 
   private filterContent(
     html: string,
     options: NormalizedMarkdownOptions,
   ): string {
-    const $ = cheerio.load(html);
+    const { document, serialize } = parseHtml(html);
 
     // Remove images if disabled
     if (!options.includeImages) {
-      $("img, picture, figure").remove();
+      for (const element of document.querySelectorAll("img, picture, figure")) {
+        element.remove();
+      }
     }
 
     // Remove links if disabled (keep text content)
     if (!options.includeLinks) {
-      $("a").each((_, el) => {
-        const $el = $(el);
-        $el.replaceWith($el.text());
-      });
+      for (const element of document.querySelectorAll("a")) {
+        element.replaceWith(element.textContent ?? "");
+      }
     }
 
     // Remove tables if disabled
     if (!options.includeTables) {
-      $("table").remove();
+      for (const element of document.querySelectorAll("table")) {
+        element.remove();
+      }
     }
 
-    return $.html();
+    return serialize();
   }
 
   private setupLLMRules(turndown: TurndownService): void {
@@ -1019,42 +1026,44 @@ export class MarkdownParser {
   }
 
   private convertTableToMarkdown(table: TurndownNode): string {
-    const $ = cheerio.load(table.outerHTML || "");
+    const { document } = parseHtml(table.outerHTML || "");
     const headers: string[] = [];
     const rows: string[][] = [];
     const alignments: string[] = [];
 
     // Extract headers and alignments
-    $("thead tr, tr:first-child")
-      .first()
-      .find("th, td")
-      .each((_, el) => {
-        const $el = $(el);
-        headers.push($el.text().trim().replace(/\n/g, " "));
+    const firstRow =
+      document.querySelector("thead tr") ?? document.querySelector("tr");
+    if (!firstRow) return "";
 
-        // Detect alignment from style or align attribute
-        const align =
-          $el.attr("align") ||
-          ($el.css("text-align") === "center"
-            ? "center"
-            : $el.css("text-align") === "right"
-              ? "right"
-              : "left");
-        alignments.push(align);
-      });
+    for (const cell of firstRow.querySelectorAll("th, td")) {
+      headers.push((cell.textContent ?? "").trim().replace(/\n/g, " "));
+
+      // Detect alignment from style or align attribute
+      const styleAlign = (cell as unknown as { style?: { textAlign?: string } })
+        .style?.textAlign;
+      const align =
+        cell.getAttribute("align") ||
+        (styleAlign === "center"
+          ? "center"
+          : styleAlign === "right"
+            ? "right"
+            : "left");
+      alignments.push(align);
+    }
 
     if (headers.length === 0) return "";
 
     // Extract rows
-    const rowSelector =
-      $("thead").length > 0 ? "tbody tr" : "tr:not(:first-child)";
-    $(rowSelector).each((_, tr) => {
+    const rowElements =
+      document.querySelectorAll("thead").length > 0
+        ? Array.from(document.querySelectorAll("tbody tr"))
+        : Array.from(document.querySelectorAll("tr")).slice(1);
+    for (const tr of rowElements) {
       const row: string[] = [];
-      $(tr)
-        .find("td")
-        .each((_, td) => {
-          row.push($(td).text().trim().replace(/\n/g, " "));
-        });
+      for (const td of tr.querySelectorAll("td")) {
+        row.push((td.textContent ?? "").trim().replace(/\n/g, " "));
+      }
       if (row.length > 0) {
         // Ensure row has same number of columns as headers
         while (row.length < headers.length) {
@@ -1062,7 +1071,7 @@ export class MarkdownParser {
         }
         rows.push(row.slice(0, headers.length));
       }
-    });
+    }
 
     // Build markdown table
     let markdown = `\n| ${headers.join(" | ")} |\n`;

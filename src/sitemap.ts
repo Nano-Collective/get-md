@@ -1,13 +1,13 @@
 // src/sitemap.ts
 
 // Sitemap parsing and crawling. Handles both flat `urlset` sitemaps and
-// nested `sitemapindex` files (recursively, with a depth cap). Uses cheerio
-// for XML parsing — already a dependency, no new install cost.
+// nested `sitemapindex` files (recursively, with a depth cap) without pulling
+// cheerio/parse5 into the install tree.
 
-import * as cheerio from "cheerio/slim";
 import { convertBatch } from "./batch.js";
 import type { BatchOptions, BatchResult } from "./types.js";
 import { fetchUrl } from "./utils/url-fetcher.js";
+import { parseXml, selectXml, textContent } from "./utils/xml-dom.js";
 
 /** Options for `parseSitemap` and `convertSitemap` */
 export interface SitemapOptions {
@@ -125,20 +125,18 @@ interface ParsedSitemap {
  * `<sitemapindex>`. Returns URLs in document order.
  */
 export function parseSitemapXml(xml: string): ParsedSitemap {
-  const $ = cheerio.load(xml, { xml: true });
+  const document = parseXml(xml);
 
-  const indexEntries = $("sitemapindex > sitemap > loc")
-    .toArray()
-    .map((el) => $(el).text().trim())
+  const indexEntries = selectXml("sitemapindex > sitemap > loc", document)
+    .map((element) => textContent(element).trim())
     .filter(Boolean);
 
   if (indexEntries.length > 0) {
     return { type: "index", entries: indexEntries };
   }
 
-  const urlEntries = $("urlset > url > loc")
-    .toArray()
-    .map((el) => $(el).text().trim())
+  const urlEntries = selectXml("urlset > url > loc", document)
+    .map((element) => textContent(element).trim())
     .filter(Boolean);
 
   return { type: "urlset", entries: urlEntries };
