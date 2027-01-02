@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio/slim";
+import { parseHtml } from "../utils/html-dom.js";
 
 /**
  * Recover the original Mermaid source text from HTML that contains rendered Mermaid diagrams.
@@ -6,7 +6,7 @@ import * as cheerio from "cheerio/slim";
  * client-side scripts have already executed.
  */
 export function recoverMermaid(html: string): string {
-  const $ = cheerio.load(html);
+  const { document, serialize } = parseHtml(html);
 
   const selectors = [
     ".mermaid",
@@ -16,46 +16,77 @@ export function recoverMermaid(html: string): string {
     "svg.mermaid",
   ];
 
-  const processedNodes = new Set();
+  const processedNodes = new Set<unknown>();
 
-  $(selectors.join(", ")).each((_, el) => {
-    let $container = $(el);
+  for (const element of document.querySelectorAll(selectors.join(", "))) {
+    let container = element;
 
-    if ($container.is("svg")) {
-      const $parent = $container.parent();
-      if ($parent.is("div") || $parent.is("pre") || $parent.is("figure")) {
-        $container = $parent;
+    if (container.tagName?.toLowerCase() === "svg") {
+      const parent = container.parentElement;
+      if (
+        parent &&
+        ["div", "pre", "figure"].includes(parent.tagName?.toLowerCase() ?? "")
+      ) {
+        container = parent;
       }
     }
 
-    if (processedNodes.has($container[0])) return;
-    processedNodes.add($container[0]);
+    if (processedNodes.has(container)) continue;
+    processedNodes.add(container);
 
-    const source = extractMermaidSource($container);
+    const source = extractMermaidSource(container);
 
     if (source) {
-      const $code = $("<code></code>")
-        .addClass("language-mermaid")
-        .text(source);
-      const $pre = $("<pre></pre>").append($code);
-      $container.replaceWith($pre);
+      const code = document.createElement("code");
+      code.setAttribute("class", "language-mermaid");
+      code.textContent = source;
+      const pre = document.createElement("pre");
+      pre.appendChild(code);
+      container.replaceWith(pre);
     }
-  });
+  }
 
-  return $.html();
+  return serialize();
 }
 
-function extractMermaidSource($container: cheerio.Cheerio<any>): string | null {
-  const $script = $container.find('script[type="text/mermaid"]').first();
-  if ($script.length > 0) {
-    const text = $script.text().trim();
+type ParsedElement = NonNullable<
+  ReturnType<ReturnType<typeof parseHtml>["document"]["querySelector"]>
+>;
+
+function siblingsOf(element: ParsedElement): ParsedElement[] {
+  const parent = element.parentElement;
+  if (!parent) return [];
+  return Array.from(parent.children).filter(
+    (child) => child !== element,
+  ) as ParsedElement[];
+}
+
+function findByTagAndType(
+  elements: ParsedElement[],
+  tagName: string,
+  type: string,
+): ParsedElement | undefined {
+  return elements.find(
+    (element) =>
+      element.tagName?.toLowerCase() === tagName &&
+      element.getAttribute("type") === type,
+  );
+}
+
+function extractMermaidSource(container: ParsedElement): string | null {
+  const script = container.querySelector('script[type="text/mermaid"]');
+  if (script) {
+    const text = script.textContent?.trim();
     if (text) return text;
   }
-  const $siblingScript = $container
-    .siblings('script[type="text/mermaid"]')
-    .first();
-  if ($siblingScript.length > 0) {
-    const text = $siblingScript.text().trim();
+
+  const siblingScript = findByTagAndType(
+    siblingsOf(container),
+    "script",
+    "text/mermaid",
+  );
+  if (siblingScript) {
+    const text = siblingScript.textContent?.trim();
     if (text) return text;
   }
 
@@ -67,43 +98,61 @@ function extractMermaidSource($container: cheerio.Cheerio<any>): string | null {
     "data-source",
   ];
   for (const attr of dataAttrs) {
-    const val = $container.attr(attr);
+    const val = container.getAttribute(attr);
     if (val) return val.trim();
   }
 
-  if ($container.is("pre") && $container.find("svg").length === 0) {
-    const text = $container.text().trim();
+  if (
+    container.tagName?.toLowerCase() === "pre" &&
+    container.querySelector("svg") === null
+  ) {
+    const text = container.textContent?.trim();
     if (text) return text;
   }
 
-  const $hidden = $container
-    .find("pre[hidden], template, textarea[hidden]")
-    .add($container.siblings("pre[hidden], template, textarea[hidden]"))
-    .first();
-  if ($hidden.length > 0) {
-    const text = $hidden.text().trim() || $hidden.val()?.toString().trim();
+  const hidden =
+    container.querySelector("pre[hidden], template, textarea[hidden]") ??
+    findByHiddenSibling(siblingsOf(container));
+  if (hidden) {
+    const text =
+      hidden.textContent?.trim() ||
+      (hidden as unknown as { value?: string }).value?.trim();
     if (text) return text;
   }
 
-  const $svg = $container.is("svg")
-    ? $container
-    : $container.find("svg").first();
-  if ($svg.length > 0) {
-    const desc = $svg.find("desc").first().text().trim();
+  const svg =
+    container.tagName?.toLowerCase() === "svg"
+      ? container
+      : container.querySelector("svg");
+  if (svg) {
+    const desc = svg.querySelector("desc")?.textContent?.trim();
     if (desc && isLikelyMermaidSource(desc)) {
       return desc;
     }
-    const title = $svg.find("title").first().text().trim();
+    const title = svg.querySelector("title")?.textContent?.trim();
     if (title && isLikelyMermaidSource(title)) {
       return title;
     }
-    const ariaLabel = $svg.attr("aria-label")?.trim();
+    const ariaLabel = svg.getAttribute("aria-label")?.trim();
     if (ariaLabel && isLikelyMermaidSource(ariaLabel)) {
       return ariaLabel;
     }
   }
 
   return null;
+}
+
+function findByHiddenSibling(
+  elements: ParsedElement[],
+): ParsedElement | undefined {
+  return elements.find((element) => {
+    const tag = element.tagName?.toLowerCase();
+    return (
+      (tag === "pre" && element.hasAttribute("hidden")) ||
+      tag === "template" ||
+      (tag === "textarea" && element.hasAttribute("hidden"))
+    );
+  });
 }
 
 /**

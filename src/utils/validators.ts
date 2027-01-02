@@ -1,6 +1,6 @@
 // src/utils/validators.ts
 
-import * as cheerio from "cheerio/slim";
+import { parseHtml } from "./html-dom.js";
 
 /**
  * Validate if HTML contains extractable content
@@ -11,13 +11,17 @@ export function hasContent(html: string): boolean {
   }
 
   try {
-    const $ = cheerio.load(html);
+    const { document } = parseHtml(html);
 
     // Remove scripts, styles, and common noise
-    $("script, style, nav, header, footer").remove();
+    for (const element of document.querySelectorAll(
+      "script, style, nav, header, footer",
+    )) {
+      element.remove();
+    }
 
     // Get text content
-    const text = $("body").text().trim();
+    const text = document.body.textContent?.trim() ?? "";
 
     // Consider it has content if there's at least 100 characters of text
     return text.length >= 100;

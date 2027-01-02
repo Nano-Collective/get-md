@@ -1,12 +1,15 @@
 // src/converters/docx-converter.ts
 
-import * as cheerio from "cheerio/slim";
-import type { Element as DomElement } from "domhandler";
 import { convertToMarkdown } from "../index.js";
 import type { MarkdownOptions, MarkdownResult } from "../types.js";
-
-/** Element type for OOXML nodes parsed by cheerio in xmlMode. */
-type XmlElement = DomElement;
+import {
+  childElements,
+  getAttributeValue,
+  parseXml,
+  selectXml,
+  textContent,
+  type XmlElement,
+} from "../utils/xml-dom.js";
 
 // ============================================================================
 // OOXML Constants
@@ -169,36 +172,38 @@ async function extractDocxParts(docxBuffer: Buffer): Promise<DocxParts> {
 type NumberingMap = Map<string, Map<number, "ul" | "ol">>;
 
 function parseNumbering(numberingXml: string): NumberingMap {
-  const $ = cheerio.load(numberingXml, { xmlMode: true });
+  const document = parseXml(numberingXml);
 
   // abstractNumId → (ilvl → type)
   const abstractLevels = new Map<string, Map<number, "ul" | "ol">>();
-  $("w\\:abstractNum").each((_i: number, el: XmlElement) => {
-    const abstractId = $(el).attr("w:abstractNumId");
-    if (!abstractId) return;
+  for (const element of selectXml("w\\:abstractNum", document)) {
+    const abstractId = getAttributeValue(element, "w:abstractNumId");
+    if (!abstractId) continue;
     const levels = new Map<number, "ul" | "ol">();
-    $(el)
-      .find("w\\:lvl")
-      .each((_j: number, lvlEl: XmlElement) => {
-        const ilvl = Number.parseInt($(lvlEl).attr("w:ilvl") ?? "0", 10);
-        const fmt = $(lvlEl).find("w\\:numFmt").first().attr("w:val") ?? "";
-        levels.set(
-          Number.isNaN(ilvl) ? 0 : ilvl,
-          fmt === "bullet" ? "ul" : "ol",
-        );
-      });
+    for (const lvlEl of selectXml("w\\:lvl", element)) {
+      const ilvl = Number.parseInt(
+        getAttributeValue(lvlEl, "w:ilvl") ?? "0",
+        10,
+      );
+      const fmtEl = selectXml("w\\:numFmt", lvlEl)[0];
+      const fmt = fmtEl ? (getAttributeValue(fmtEl, "w:val") ?? "") : "";
+      levels.set(Number.isNaN(ilvl) ? 0 : ilvl, fmt === "bullet" ? "ul" : "ol");
+    }
     abstractLevels.set(abstractId, levels);
-  });
+  }
 
   // numId → abstractNumId
   const numbering: NumberingMap = new Map();
-  $("w\\:num").each((_i: number, el: XmlElement) => {
-    const numId = $(el).attr("w:numId");
-    const abstractId = $(el).find("w\\:abstractNumId").first().attr("w:val");
-    if (!numId || abstractId === undefined) return;
+  for (const element of selectXml("w\\:num", document)) {
+    const numId = getAttributeValue(element, "w:numId");
+    const abstractEl = selectXml("w\\:abstractNumId", element)[0];
+    const abstractId = abstractEl
+      ? getAttributeValue(abstractEl, "w:val")
+      : undefined;
+    if (!numId || abstractId === undefined) continue;
     const levels = abstractLevels.get(abstractId);
     if (levels) numbering.set(numId, levels);
-  });
+  }
 
   return numbering;
 }
@@ -218,20 +223,19 @@ function resolveListType(
 // ============================================================================
 
 function parseDocumentXml(xml: string, numbering: NumberingMap): string {
-  const $ = cheerio.load(xml, { xmlMode: true });
+  const document = parseXml(xml);
 
-  const body = $("w\\:body");
-  if (!body.length) return "";
+  const body = selectXml("w\\:body", document)[0];
+  if (!body) return "";
 
   const htmlParts: string[] = [];
   let listState: { type: "ul" | "ol" } | null = null;
 
-  body.children().each((_idx: number, element: XmlElement) => {
-    const el = $(element);
-    const tagName = element.tagName?.toLowerCase() ?? "";
+  for (const element of childElements(body)) {
+    const tagName = element.name?.toLowerCase() ?? "";
 
     if (tagName === "w:p") {
-      const result = processParagraph($, el, numbering);
+      const result = processParagraph(element, numbering);
 
       if (result.isList) {
         const listType = result.listType ?? "ul";
@@ -249,10 +253,10 @@ function parseDocumentXml(xml: string, numbering: NumberingMap): string {
     } else if (tagName === "w:tbl") {
       closeList(htmlParts, listState);
       listState = null;
-      const tableHtml = processTable($, el);
+      const tableHtml = processTable(element);
       if (tableHtml) htmlParts.push(tableHtml);
     }
-  });
+  }
 
   closeList(htmlParts, listState);
 
@@ -277,35 +281,37 @@ interface ParagraphResult {
 }
 
 function processParagraph(
-  $: cheerio.CheerioAPI,
-  p: cheerio.Cheerio<XmlElement>,
+  paragraph: XmlElement,
   numbering: NumberingMap,
 ): ParagraphResult {
   // Check for numbering (list item)
-  const numPr = p.find("w\\:numPr").first();
-  const isList = numPr.length > 0;
+  const numPr = selectXml("w\\:numPr", paragraph)[0];
+  const isList = numPr !== undefined;
   let listType: "ul" | "ol" = "ul";
 
-  if (isList) {
+  if (isList && numPr) {
     // Resolve bullet-vs-numbered from numbering.xml (numId + indent level),
     // falling back to bullet when the mapping is unavailable.
-    const numId = numPr.find("w\\:numId").attr("w:val");
+    const numIdEl = selectXml("w\\:numId", numPr)[0];
+    const numId = numIdEl ? getAttributeValue(numIdEl, "w:val") : undefined;
+    const ilvlEl = selectXml("w\\:ilvl", numPr)[0];
     const ilvl = Number.parseInt(
-      numPr.find("w\\:ilvl").attr("w:val") ?? "0",
+      (ilvlEl ? getAttributeValue(ilvlEl, "w:val") : undefined) ?? "0",
       10,
     );
     listType = resolveListType(numbering, numId, Number.isNaN(ilvl) ? 0 : ilvl);
   }
 
   // Get paragraph style name
-  const styleName = p.find("w\\:pStyle").first().attr("w:val") || "";
+  const styleEl = selectXml("w\\:pStyle", paragraph)[0];
+  const styleName = styleEl ? (getAttributeValue(styleEl, "w:val") ?? "") : "";
 
   // Collect formatted text from runs
   const textParts: string[] = [];
-  p.find("w\\:r").each((_idx: number, runEl: XmlElement) => {
-    const text = processRun($, $(runEl));
+  for (const run of selectXml("w\\:r", paragraph)) {
+    const text = processRun(run);
     if (text) textParts.push(text);
-  });
+  }
 
   // processRun() already escapes HTML entities in raw text content,
   // so we join the run output directly without re-escaping.
@@ -340,31 +346,29 @@ function processParagraph(
 // Run processing (text + inline formatting)
 // ============================================================================
 
-function processRun(
-  $: cheerio.CheerioAPI,
-  run: cheerio.Cheerio<XmlElement>,
-): string {
+function processRun(run: XmlElement): string {
   // Check for images
-  if (run.find("w\\:drawing").length > 0) {
+  if (selectXml("w\\:drawing", run).length > 0) {
     return processImage();
   }
 
   // Collect text from w:t elements
   const texts: string[] = [];
-  run.find("w\\:t").each((_idx: number, tEl: XmlElement) => {
-    texts.push($(tEl).text());
-  });
+  for (const tEl of selectXml("w\\:t", run)) {
+    texts.push(textContent(tEl));
+  }
 
   let content = escapeHtml(texts.join(""));
   if (!content) return "";
 
   // Apply run formatting
-  const rPr = run.find("w\\:rPr").first();
-  if (rPr.length > 0) {
-    if (rPr.find("w\\:b").length > 0) content = `<strong>${content}</strong>`;
-    if (rPr.find("w\\:i").length > 0) content = `<em>${content}</em>`;
-    if (rPr.find("w\\:u").length > 0) content = `<u>${content}</u>`;
-    if (rPr.find("w\\:strike").length > 0) content = `<s>${content}</s>`;
+  const rPr = selectXml("w\\:rPr", run)[0];
+  if (rPr) {
+    if (selectXml("w\\:b", rPr).length > 0)
+      content = `<strong>${content}</strong>`;
+    if (selectXml("w\\:i", rPr).length > 0) content = `<em>${content}</em>`;
+    if (selectXml("w\\:u", rPr).length > 0) content = `<u>${content}</u>`;
+    if (selectXml("w\\:strike", rPr).length > 0) content = `<s>${content}</s>`;
   }
 
   return content;
@@ -384,38 +388,33 @@ function processImage(): string {
 // Table processing
 // ============================================================================
 
-function processTable(
-  $: cheerio.CheerioAPI,
-  tbl: cheerio.Cheerio<XmlElement>,
-): string {
+function processTable(tbl: XmlElement): string {
   const rows: string[][] = [];
 
   // Use direct children (not recursive .find) so a nested table's rows/cells
   // don't get pulled into the outer table.
-  tbl.children("w\\:tr").each((_idx: number, trEl: XmlElement) => {
-    const tr = $(trEl);
+  for (const tr of childElements(tbl)) {
+    if (tr.name?.toLowerCase() !== "w:tr") continue;
     const cells: string[] = [];
 
-    tr.children("w\\:tc").each((_tcIdx: number, tcEl: XmlElement) => {
-      const tc = $(tcEl);
+    for (const tc of childElements(tr)) {
+      if (tc.name?.toLowerCase() !== "w:tc") continue;
       const cellTexts: string[] = [];
-      tc.children("w\\:p").each((_pIdx: number, pEl: XmlElement) => {
-        const p = $(pEl);
+      for (const p of childElements(tc)) {
+        if (p.name?.toLowerCase() !== "w:p") continue;
         const runTexts: string[] = [];
-        p.find("w\\:r").each((_rIdx: number, rEl: XmlElement) => {
-          $(rEl)
-            .find("w\\:t")
-            .each((_tIdx: number, tEl: XmlElement) => {
-              runTexts.push($(tEl).text());
-            });
-        });
+        for (const r of selectXml("w\\:r", p)) {
+          for (const t of selectXml("w\\:t", r)) {
+            runTexts.push(textContent(t));
+          }
+        }
         cellTexts.push(runTexts.join(""));
-      });
+      }
       cells.push(cellTexts.join(" ").trim());
-    });
+    }
 
     if (cells.length > 0) rows.push(cells);
-  });
+  }
 
   if (rows.length === 0) return "";
 

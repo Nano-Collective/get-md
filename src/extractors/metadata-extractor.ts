@@ -1,7 +1,7 @@
 // src/extractors/metadata-extractor.ts
 
-import * as cheerio from "cheerio/slim";
 import type { ContentMetadata } from "../types.js";
+import { parseDocumentHtml } from "../utils/html-dom.js";
 
 /**
  * Extract metadata from HTML
@@ -10,125 +10,149 @@ export function extractMetadata(
   html: string,
   baseUrl?: string,
 ): ContentMetadata {
-  const $ = cheerio.load(html);
+  const document = parseDocumentHtml(html);
 
   return {
-    title: extractTitle($),
-    author: extractAuthor($),
-    excerpt: extractExcerpt($),
-    siteName: extractSiteName($),
-    publishedTime: extractPublishedTime($),
-    language: extractLanguage($),
-    canonicalUrl: extractCanonicalUrl($, baseUrl),
+    title: extractTitle(document),
+    author: extractAuthor(document),
+    excerpt: extractExcerpt(document),
+    siteName: extractSiteName(document),
+    publishedTime: extractPublishedTime(document),
+    language: extractLanguage(document),
+    canonicalUrl: extractCanonicalUrl(document, baseUrl),
     // wordCount and readingTime are now calculated from final markdown
   };
 }
 
-function extractTitle($: cheerio.CheerioAPI): string | undefined {
+type ParsedDocument = ReturnType<typeof parseDocumentHtml>;
+
+function metaContent(
+  document: ParsedDocument,
+  selector: string,
+): string | undefined {
+  const value = document.querySelector(selector)?.getAttribute("content");
+  return value || undefined;
+}
+
+function extractTitle(document: ParsedDocument): string | undefined {
   // Try Open Graph
-  const ogTitle = $('meta[property="og:title"]').attr("content");
+  const ogTitle = metaContent(document, 'meta[property="og:title"]');
   if (ogTitle) return ogTitle;
 
   // Try Twitter
-  const twitterTitle = $('meta[name="twitter:title"]').attr("content");
+  const twitterTitle = metaContent(document, 'meta[name="twitter:title"]');
   if (twitterTitle) return twitterTitle;
 
   // Try regular title tag — use .first() to avoid concatenating multiple title tags
   // (some pages have multiple <title> elements e.g. MDN has 4)
-  const titleTag = $("title").first().text();
+  const titleTag = document.querySelector("title")?.textContent;
   if (titleTag) return titleTag.trim();
 
   // Try first h1
-  const h1 = $("h1").first().text();
+  const h1 = document.querySelector("h1")?.textContent;
   if (h1) return h1.trim();
 
   return undefined;
 }
 
-function extractAuthor($: cheerio.CheerioAPI): string | undefined {
+function extractAuthor(document: ParsedDocument): string | undefined {
   // Try meta author tag
-  const metaAuthor = $('meta[name="author"]').attr("content");
+  const metaAuthor = metaContent(document, 'meta[name="author"]');
   if (metaAuthor) return metaAuthor;
 
   // Try article:author
-  const articleAuthor = $('meta[property="article:author"]').attr("content");
+  const articleAuthor = metaContent(
+    document,
+    'meta[property="article:author"]',
+  );
   if (articleAuthor) return articleAuthor;
 
   // Try rel="author"
-  const relAuthor = $('[rel="author"]').text().trim();
+  const relAuthor = document
+    .querySelector('[rel="author"]')
+    ?.textContent?.trim();
   if (relAuthor) return relAuthor;
 
   // Try common class names
-  const byline = $(".author, .byline, .author-name").first().text().trim();
+  const byline = document
+    .querySelector(".author, .byline, .author-name")
+    ?.textContent?.trim();
   if (byline) return byline;
 
   return undefined;
 }
 
-function extractExcerpt($: cheerio.CheerioAPI): string | undefined {
+function extractExcerpt(document: ParsedDocument): string | undefined {
   // Try Open Graph
-  const ogDesc = $('meta[property="og:description"]').attr("content");
+  const ogDesc = metaContent(document, 'meta[property="og:description"]');
   if (ogDesc) return ogDesc;
 
   // Try meta description
-  const metaDesc = $('meta[name="description"]').attr("content");
+  const metaDesc = metaContent(document, 'meta[name="description"]');
   if (metaDesc) return metaDesc;
 
   // Try Twitter
-  const twitterDesc = $('meta[name="twitter:description"]').attr("content");
+  const twitterDesc = metaContent(document, 'meta[name="twitter:description"]');
   if (twitterDesc) return twitterDesc;
 
   return undefined;
 }
 
-function extractSiteName($: cheerio.CheerioAPI): string | undefined {
+function extractSiteName(document: ParsedDocument): string | undefined {
   // Try Open Graph
-  const ogSite = $('meta[property="og:site_name"]').attr("content");
+  const ogSite = metaContent(document, 'meta[property="og:site_name"]');
   if (ogSite) return ogSite;
 
   // Try application name
-  const appName = $('meta[name="application-name"]').attr("content");
+  const appName = metaContent(document, 'meta[name="application-name"]');
   if (appName) return appName;
 
   return undefined;
 }
 
-function extractPublishedTime($: cheerio.CheerioAPI): string | undefined {
+function extractPublishedTime(document: ParsedDocument): string | undefined {
   // Try article:published_time
-  const articleTime = $('meta[property="article:published_time"]').attr(
-    "content",
+  const articleTime = metaContent(
+    document,
+    'meta[property="article:published_time"]',
   );
   if (articleTime) return articleTime;
 
   // Try time element with datetime
-  const timeEl = $("time[datetime]").first().attr("datetime");
+  const timeEl = document
+    .querySelector("time[datetime]")
+    ?.getAttribute("datetime");
   if (timeEl) return timeEl;
 
   // Try datePublished
-  const datePublished = $('[itemprop="datePublished"]').first().attr("content");
+  const datePublished = document
+    .querySelector('[itemprop="datePublished"]')
+    ?.getAttribute("content");
   if (datePublished) return datePublished;
 
   return undefined;
 }
 
-function extractLanguage($: cheerio.CheerioAPI): string | undefined {
+function extractLanguage(document: ParsedDocument): string | undefined {
   // Try html lang attribute
-  const htmlLang = $("html").attr("lang");
+  const htmlLang = document.querySelector("html")?.getAttribute("lang");
   if (htmlLang) return htmlLang;
 
   // Try meta content-language
-  const metaLang = $('meta[http-equiv="content-language"]').attr("content");
+  const metaLang = metaContent(document, 'meta[http-equiv="content-language"]');
   if (metaLang) return metaLang;
 
   return undefined;
 }
 
 function extractCanonicalUrl(
-  $: cheerio.CheerioAPI,
+  document: ParsedDocument,
   baseUrl?: string,
 ): string | undefined {
   // Try link rel="canonical"
-  const canonical = $('link[rel="canonical"]').attr("href");
+  const canonical = document
+    .querySelector('link[rel="canonical"]')
+    ?.getAttribute("href");
   if (canonical) {
     if (canonical.startsWith("http")) return canonical;
     if (baseUrl) {
@@ -142,7 +166,7 @@ function extractCanonicalUrl(
   }
 
   // Try Open Graph URL
-  const ogUrl = $('meta[property="og:url"]').attr("content");
+  const ogUrl = metaContent(document, 'meta[property="og:url"]');
   if (ogUrl) return ogUrl;
 
   return baseUrl;
